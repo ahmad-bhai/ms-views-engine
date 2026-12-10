@@ -1,6 +1,7 @@
 import crypto from "crypto";
 
 const FIREBASE_VIEWS_ROOT = "https://leaderboard-fa467-default-rtdb.firebaseio.com/views";
+const MAX_DIRECT_ATTEMPTS = 25;
 
 async function fbGet(subPath) {
   const clean = String(subPath || "").replace(/^\/+|\/+$/g, "");
@@ -33,22 +34,33 @@ async function fbPatch(subPath, data) {
 }
 
 function parsePostTarget(rawPost) {
-  const input = decodeURIComponent(String(rawPost || "").trim());
+  let input = String(rawPost || "").trim();
+  try {
+    input = decodeURIComponent(input);
+  } catch (_) {}
+
+  // Fix collapsed double slash like "https:/t.me/..."
+  input = input.replace(/^(https?:)\/([^/])/i, "$1//$2").trim();
+
   if (!input) {
-    return { valid: false, raw: input, channel: "", messageId: "", previewUrl: "" };
+    return { valid: false, raw: input, channel: "", messageId: "", urls: [] };
   }
 
-  // Matches https://t.me/s/channel/123 or https://t.me/channel/123 or channel/123
-  const urlMatch = input.match(/^(?:https?:\/\/)?(?:t\.me|telegram\.me|telegram\.dog)\/(?:s\/)?([A-Za-z0-9_]+)\/(\d+)/i);
+  const urlMatch = input.match(
+    /^(?:https?:\/\/)?(?:t\.me|telegram\.me|telegram\.dog)\/(?:s\/)?([A-Za-z0-9_]+)\/(\d+)/i
+  );
   if (urlMatch) {
     const channel = urlMatch[1];
     const messageId = urlMatch[2];
     return {
       valid: true,
-      raw: input,
+      raw: `https://t.me/${channel}/${messageId}`,
       channel,
       messageId,
-      previewUrl: `https://t.me/s/${channel}/${messageId}`
+      urls: [
+        `https://t.me/s/${channel}/${messageId}`,
+        `https://t.me/${channel}/${messageId}?embed=1`
+      ]
     };
   }
 
@@ -58,10 +70,13 @@ function parsePostTarget(rawPost) {
     const messageId = slashMatch[2];
     return {
       valid: true,
-      raw: input,
+      raw: `https://t.me/${channel}/${messageId}`,
       channel,
       messageId,
-      previewUrl: `https://t.me/s/${channel}/${messageId}`
+      urls: [
+        `https://t.me/s/${channel}/${messageId}`,
+        `https://t.me/${channel}/${messageId}?embed=1`
+      ]
     };
   }
 
@@ -69,10 +84,10 @@ function parsePostTarget(rawPost) {
   if (idOnlyMatch) {
     return {
       valid: true,
-      raw: input,
-      channel: "unknown",
+      raw: idOnlyMatch[1],
+      channel: "",
       messageId: idOnlyMatch[1],
-      previewUrl: ""
+      urls: []
     };
   }
 
@@ -81,35 +96,76 @@ function parsePostTarget(rawPost) {
     raw: input,
     channel: input.replace(/^@/, ""),
     messageId: "",
-    previewUrl: ""
+    urls: []
   };
 }
 
-async function probePublicPreview(previewUrl) {
-  if (!previewUrl) {
-    return { reachable: false, status: 0, note: "No public channel preview URL" };
+const USER_AGENTS = [
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+  "Mozilla/5.0 (Linux; Android 14; Infinix Note 30) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36",
+  "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1"
+];
+
+async function runViewAttempts(urls, requestedCount) {
+  if (!Array.isArray(urls) || urls.length === 0) {
+    return {
+      attempted: 0,
+      succeeded: 0,
+      failed: 0,
+      remainingCount: requestedCount,
+      postFound: false
+    };
   }
-  try {
-    const res = await fetch(previewUrl, {
+
+  const targetRuns =
+    requestedCount > 0
+      ? Math.min(requestedCount, MAX_DIRECT_ATTEMPTS)
+      : 1;
+
+  let succeeded = 0;
+  let failed = 0;
+  let postFound = false;
+
+  const tasks = [];
+  for (let i = 0; i < targetRuns; i++) {
+    const targetUrl = urls[i % urls.length];
+    const ua = USER_AGENTS[i % USER_AGENTS.length];
+
+    const p = fetch(targetUrl, {
       method: "GET",
       headers: {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
+        "User-Agent": ua,
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Accept-Language": "en-US,en;q=0.9"
       }
-    });
-    const html = await res.text();
-    const hasPost = html.includes("tgme_widget_message");
-    return {
-      reachable: res.ok,
-      status: res.status,
-      postFoundInPreview: hasPost
-    };
-  } catch (err) {
-    return {
-      reachable: false,
-      status: 0,
-      error: err?.message || "Fetch failed"
-    };
+    })
+      .then(async r => {
+        const html = await r.text();
+        if (r.ok) {
+          succeeded++;
+          if (html.includes("tgme_widget_message")) {
+            postFound = true;
+          }
+        } else {
+          failed++;
+        }
+      })
+      .catch(() => {
+        failed++;
+      });
+
+    tasks.push(p);
   }
+
+  await Promise.all(tasks);
+
+  return {
+    attempted: targetRuns,
+    succeeded,
+    failed,
+    remainingCount: Math.max(0, requestedCount - targetRuns),
+    postFound
+  };
 }
 
 export default async function handler(req, res) {
@@ -154,7 +210,7 @@ export default async function handler(req, res) {
       });
     }
 
-    const probe = await probePublicPreview(target.previewUrl);
+    const delivery = await runViewAttempts(target.urls, count);
     const jobId = "view_" + Date.now() + "_" + crypto.randomBytes(4).toString("hex");
     const nowIso = new Date().toISOString();
 
@@ -164,9 +220,9 @@ export default async function handler(req, res) {
       post: target.raw,
       channel: target.channel,
       messageId: target.messageId,
-      requestedCount: count,
-      previewProbe: probe,
-      status: count > 0 ? "queued" : "dispatched",
+      count,
+      delivery,
+      status: delivery.remainingCount > 0 ? "partial_queued" : "completed",
       createdAt: nowIso
     };
 
@@ -174,13 +230,17 @@ export default async function handler(req, res) {
 
     const prevStats = (await fbGet("stats")) || {
       totalRequests: 0,
-      totalQueuedCount: 0,
+      totalRequestedCount: 0,
+      totalAttempts: 0,
+      totalSucceeded: 0,
       lastUpdatedAt: null
     };
 
     const nextStats = {
       totalRequests: Number(prevStats.totalRequests || 0) + 1,
-      totalQueuedCount: Number(prevStats.totalQueuedCount || 0) + count,
+      totalRequestedCount: Number(prevStats.totalRequestedCount || 0) + count,
+      totalAttempts: Number(prevStats.totalAttempts || 0) + delivery.attempted,
+      totalSucceeded: Number(prevStats.totalSucceeded || 0) + delivery.succeeded,
       lastJobId: jobId,
       lastPost: target.raw,
       lastCount: count,
@@ -197,9 +257,14 @@ export default async function handler(req, res) {
       ok: true,
       engine: "MS VIEWS ENGINE",
       jobId,
-      target,
+      target: {
+        valid: target.valid,
+        raw: target.raw,
+        channel: target.channel,
+        messageId: target.messageId
+      },
       count,
-      probe,
+      delivery,
       stats: nextStats,
       timestamp: nowIso
     });
