@@ -1,0 +1,22 @@
+{
+  "cleanUrls": true,
+  "trailingSlash": false,
+  "rewrites": [
+    {
+      "source": "/backend",
+      "destination": "/api/backend"
+    },
+    {
+      "source": "/get/key=:key/post=:post(.*)/count=:count",
+      "destination": "/api/get?key=:key&post=:post&count=:count"
+    },
+    {
+      "source": "/get/key=:key/post=:post(.*)",
+      "destination": "/api/get?key=:key&post=:post&count=0"
+    },
+    {
+      "source": "/get",
+      "destination": "/api/get"
+    }
+  ]
+}
