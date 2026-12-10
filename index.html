@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MS VIEWS ENGINE</title>
+  <link rel="stylesheet" href="app.css" />
+</head>
+<body>
+  <div class="container">
+    <header class="topbar">
+      <div>
+        <div class="brand-title">MS VIEWS ENGINE</div>
+        <div class="brand-sub">Single-Key Backend &amp; /get Views API</div>
+      </div>
+      <div class="pill" id="engineStatusPill">● Ready</div>
+    </header>
+
+    <div class="grid-2">
+      <!-- /backend Single Key Manager -->
+      <section class="card">
+        <div class="card-title">Single Key Backend (/backend)</div>
+        <div class="card-desc">
+          Only one active key can exist at a time. Revoke or delete the active key to generate a fresh one.
+        </div>
+
+        <div class="key-box" id="activeKeyDisplay">Loading key status...</div>
+
+        <div class="btn-row">
+          <button class="btn btn-primary" id="generateKeyBtn" onclick="generateSingleKey()">Generate Key</button>
+          <button class="btn btn-secondary" onclick="copyActiveKey()">Copy</button>
+          <button class="btn btn-danger" onclick="revokeOrDeleteKey('revoke')">Revoke</button>
+          <button class="btn btn-danger" onclick="revokeOrDeleteKey('delete')">Delete</button>
+        </div>
+
+        <div class="stats-row">
+          <div class="stat-box">
+            <div class="stat-val" id="statRequests">0</div>
+            <div class="stat-lbl">Total /get Calls</div>
+          </div>
+          <div class="stat-box">
+            <div class="stat-val" id="statCount">0</div>
+            <div class="stat-lbl">Total Count Requested</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- /get Views API Tester -->
+      <section class="card">
+        <div class="card-title">Views Endpoint (/get)</div>
+        <div class="card-desc">
+          Format: <code>/get/key={key}/post={link/message_id}/count={count}</code>
+        </div>
+
+        <div class="field">
+          <label class="label" for="postInput">Post Link or Message ID</label>
+          <input class="input" id="postInput" type="text" placeholder="https://t.me/channel_name/123 or 123" />
+        </div>
+
+        <div class="field">
+          <label class="label" for="countInput">Count</label>
+          <input class="input" id="countInput" type="number" min="0" value="0" />
+        </div>
+
+        <div class="btn-row">
+          <button class="btn btn-primary" onclick="testViewsGet()">Run /get Request</button>
+          <button class="btn btn-secondary" onclick="copyEndpointUrl()">Copy URL</button>
+        </div>
+
+        <pre class="output-pre" id="apiOutput">Response will appear here...</pre>
+      </section>
+    </div>
+  </div>
+
+  <div class="toast" id="toastBox"></div>
+
+  <script>
+    let currentKey = "";
+
+    function showToast(msg) {
+      const box = document.getElementById("toastBox");
+      box.textContent = msg;
+      box.classList.add("show");
+      clearTimeout(window._toastTimer);
+      window._toastTimer = setTimeout(() => box.classList.remove("show"), 2600);
+    }
+
+    function buildGetUrl() {
+      const keyVal = currentKey || "YOUR_KEY";
+      const postVal = encodeURIComponent(document.getElementById("postInput").value.trim() || "channel/1");
+      const countVal = Number.parseInt(document.getElementById("countInput").value, 10) || 0;
+      return `${window.location.origin}/get/key=${encodeURIComponent(keyVal)}/post=${postVal}/count=${countVal}`;
+    }
+
+    function copyEndpointUrl() {
+      const url = buildGetUrl();
+      navigator.clipboard?.writeText(url).then(() => showToast("Endpoint URL copied"));
+    }
+
+    function copyActiveKey() {
+      if (!currentKey) return showToast("No active key to copy");
+      navigator.clipboard?.writeText(currentKey).then(() => showToast("Key copied"));
+    }
+
+    async function loadEngineState() {
+      try {
+        const res = await fetch("/backend?action=status");
+        const data = await res.json();
+        const box = document.getElementById("activeKeyDisplay");
+        const genBtn = document.getElementById("generateKeyBtn");
+
+        if (data.ok && data.hasActiveKey && data.keyData?.key) {
+          currentKey = data.keyData.key;
+          box.textContent = currentKey;
+          genBtn.disabled = true;
+          genBtn.style.opacity = "0.55";
+        } else {
+          currentKey = "";
+          box.textContent = "No active key generated yet.";
+          genBtn.disabled = false;
+          genBtn.style.opacity = "1";
+        }
+
+        document.getElementById("statRequests").textContent = data.stats?.totalRequests ?? 0;
+        document.getElementById("statCount").textContent = data.stats?.totalQueuedCount ?? 0;
+      } catch (err) {
+        document.getElementById("activeKeyDisplay").textContent = "Error loading key state";
+      }
+    }
+
+    async function generateSingleKey() {
+      const res = await fetch("/backend", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "generate" })
+      });
+      const data = await res.json();
+      if (!data.ok) {
+        showToast(data.error || "Key already active");
+      } else {
+        showToast("Single key generated");
+      }
+      await loadEngineState();
+    }
+
+    async function revokeOrDeleteKey(mode) {
+      const res = await fetch("/backend", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: mode })
+      });
+      const data = await res.json();
+      showToast(data.message || `Key ${mode}d`);
+      await loadEngineState();
+    }
+
+    async function testViewsGet() {
+      const postVal = document.getElementById("postInput").value.trim();
+      const countVal = Number.parseInt(document.getElementById("countInput").value, 10) || 0;
+      if (!postVal) {
+        return showToast("Enter a post link or message ID first");
+      }
+
+      const url = `/get/key=${encodeURIComponent(currentKey || "")}/post=${encodeURIComponent(postVal)}/count=${countVal}`;
+      const res = await fetch(url);
+      const data = await res.json();
+      document.getElementById("apiOutput").textContent = JSON.stringify(data, null, 2);
+      await loadEngineState();
+    }
+
+    loadEngineState();
+  </script>
+</body>
+</html>
